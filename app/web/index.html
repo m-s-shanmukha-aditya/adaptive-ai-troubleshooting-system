@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adaptive Troubleshooter</title>
+  <style>
+    :root { color-scheme: light; --bg:#f4f7fb; --panel:#fff; --ink:#172033; --muted:#63708a; --border:#dbe3ef; --blue:#3158a6; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:Arial,sans-serif; }
+    header { display:flex; align-items:center; justify-content:space-between; padding:16px 24px; background:var(--panel); border-bottom:1px solid var(--border); }
+    h1,h2,h3 { margin-top:0; }
+    .status { border-radius:999px; padding:6px 10px; font-size:13px; background:#e7edf7; color:#40506a; }
+    .status.online { background:#dff4e7; color:#17643a; }
+    main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; padding:18px; }
+    section { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; min-width:0; }
+    textarea { width:100%; min-height:120px; resize:vertical; border:1px solid var(--border); border-radius:8px; padding:10px; font:14px/1.4 monospace; }
+    .examples { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+    button { border:1px solid var(--border); background:#fff; color:var(--ink); border-radius:7px; padding:8px 10px; cursor:pointer; }
+    button.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+    .badges { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+    .badge { border-radius:999px; background:#edf2fb; color:#294b85; padding:5px 8px; font-size:12px; }
+    .card { border:1px solid var(--border); border-radius:8px; padding:12px; margin-top:12px; }
+    .note { margin-top:12px; color:#7a3e12; font-weight:bold; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
+    ul { margin:6px 0; padding-left:20px; }
+    .pipeline { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:14px; }
+    .chip { border-radius:999px; padding:7px 9px; font-size:12px; background:#eef1f5; color:#6b7587; border:1px solid #dfe5ed; }
+    .chip.used { background:#dff4e7; color:#17643a; border-color:#b7dfc5; }
+    .chip.skipped { background:#eef1f5; color:#6b7587; }
+    .chip.failed { background:#fde3df; color:#9d3026; border-color:#efbbb4; }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { text-align:left; border-bottom:1px solid var(--border); padding:7px; vertical-align:top; }
+    details { margin-top:12px; }
+    @media (max-width:800px) { main { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Adaptive Troubleshooter</h1>
+    <span id="health" class="status">Checking</span>
+  </header>
+  <main>
+    <section>
+      <h2>USER VIEW</h2>
+      <textarea id="issue" aria-label="Issue"></textarea>
+      <div id="examples" class="examples"></div>
+      <button id="diagnose" class="primary" type="button">Diagnose</button>
+      <div id="result" class="card"></div>
+    </section>
+    <section>
+      <h2>DEVELOPER VIEW</h2>
+      <div id="disabled"></div>
+      <div id="pipeline" class="pipeline"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Stage</th><th>Status</th><th>Milliseconds</th><th>Details</th></tr></thead>
+          <tbody id="timeline"></tbody>
+        </table>
+      </div>
+      <details><summary>Raw trace</summary><pre id="raw"></pre></details>
+    </section>
+  </main>
+  <script>
+    const REQUEST_EXAMPLES = {
+      "s1_service_stopped":"My Spring Boot app cannot connect to PostgreSQL because the PostgreSQL service is stopped.",
+      "s2_port_mismatch":"My Spring Boot datasource port is 5433 but the PostgreSQL server is listening on port 5432, so the connection fails.",
+      "s3_gateway_502":"Users get 502 Bad Gateway from the HTTP gateway and the upstream service is marked unhealthy.",
+      "s4_vague":"Something is wrong with my database connection and I do not know what.",
+      "s5_out_of_domain":"My Kubernetes pod is stuck in CrashLoopBackOff after I updated the deployment image."
+    };
+    const LEARNING_EXAMPLES = {
+      "k8s_crashloop":"My Kubernetes pod is stuck in CrashLoopBackOff after I updated the deployment image.",
+      "docker_daemon":"docker build fails with Cannot connect to the Docker daemon; the Docker service is not running.",
+      "vague_control":"Something is wrong with my database connection and I do not know what."
+    };
+    const pipelineStages = [
+      ["analyze","Analyze"],["retrieve","Retrieve"],["local_generate","Local generate"],
+      ["validate","Validate"],["repair","Repair"],["cloud_fallback","Cloud fallback"],["learn","Learn"]
+    ];
+
+    function el(tag, text) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    async function refreshHealth() {
+      const chip = document.getElementById("health");
+      try {
+        const response = await fetch("/health");
+        const data = await response.json();
+        chip.textContent = data.status || ("HTTP " + response.status);
+        chip.classList.toggle("online", response.ok);
+      } catch (_) {
+        chip.textContent = "Unavailable";
+      }
+    }
+
+    function makeExamples() {
+      const host = document.getElementById("examples");
+      Object.assign({}, REQUEST_EXAMPLES, LEARNING_EXAMPLES);
+      const entries = Object.entries(REQUEST_EXAMPLES).concat(Object.entries(LEARNING_EXAMPLES));
+      entries.forEach(([key,text]) => {
+        const button = el("button", key);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          document.getElementById("issue").value = text;
+        });
+        host.appendChild(button);
+      });
+    }
+
+    function parseResult(solution) {
+      let parsed = null;
+      const match = solution.match(/\{[\s\S]*\}/);
+      if (match) {
+        try { parsed = JSON.parse(match[0]); } catch (_) { parsed = null; }
+      }
+      return parsed;
+    }
+
+    function showResult(solution) {
+      const host = document.getElementById("result");
+      host.replaceChildren();
+
+      const badges = el("div"); badges.className = "badges";
+      if (solution.includes("[Local candidate selected")) badges.appendChild(el("span","Local model, validated")).className = "badge";
+      if (solution.includes("[Cloud candidate selected")) badges.appendChild(el("span","Cloud fallback, validated")).className = "badge";
+      if (solution.includes("[Cloud answer, unverified")) badges.appendChild(el("span","Cloud answer, unverified")).className = "badge";
+      if (solution.includes("[Provisional blueprint:")) badges.appendChild(el("span","Provisional blueprint, unreviewed")).className = "badge";
+      host.appendChild(badges);
+
+      const parsed = parseResult(solution);
+      if (!parsed) {
+        host.appendChild(el("pre",solution));
+      } else {
+        const diagnosis = parsed.diagnosis || {};
+        host.appendChild(el("h3", String(diagnosis.summary || "Diagnosis")));
+        host.appendChild(el("p","Status: " + String(diagnosis.status || "unknown")));
+
+        const evidence = parsed.evidence || [];
+        host.appendChild(el("h3","Evidence"));
+        const evidenceList = el("ul");
+        evidence.forEach(item => evidenceList.appendChild(el("li",String(item.observation_id || ""))));
+        host.appendChild(evidenceList);
+
+        const actions = parsed.recommended_actions || [];
+        host.appendChild(el("h3","Recommended action IDs"));
+        const actionList = el("ul");
+        actions.forEach(item => actionList.appendChild(el("li",String(item.action_id || ""))));
+        host.appendChild(actionList);
+
+        const questions = parsed.follow_up_questions || [];
+        host.appendChild(el("h3","Follow-up questions"));
+        const questionList = el("ul");
+        questions.forEach(question => questionList.appendChild(el("li",String(question))));
+        host.appendChild(questionList);
+      }
+      host.appendChild(el("p","Correctness is not verified; nothing was executed."));
+    }
+
+    function stageStatus(trace, stage) {
+      const matches = trace.filter(event => event.stage === stage);
+      if (!matches.length) return "skipped";
+      return matches.some(event => event.status === "failed") ? "failed" :
+        (matches.some(event => event.status === "used") ? "used" : "skipped");
+    }
+
+    function renderTrace(trace) {
+      const pipeline = document.getElementById("pipeline");
+      pipeline.replaceChildren();
+      pipelineStages.forEach(([stage,label]) => {
+        const chip = el("span",label);
+        chip.className = "chip " + stageStatus(trace, stage);
+        pipeline.appendChild(chip);
+      });
+
+      const timeline = document.getElementById("timeline");
+      timeline.replaceChildren();
+      trace.forEach(event => {
+        const row = document.createElement("tr");
+        row.appendChild(el("td",String(event.stage)));
+        row.appendChild(el("td",String(event.status)));
+        row.appendChild(el("td",String(event.elapsed_ms)));
+        const details = Object.keys(event)
+          .filter(key => !["stage","status","elapsed_ms"].includes(key))
+          .map(key => key + "=" + (Array.isArray(event[key]) ? JSON.stringify(event[key]) : String(event[key])))
+          .join(" ");
+        row.appendChild(el("td",details));
+        timeline.appendChild(row);
+      });
+      document.getElementById("raw").textContent = JSON.stringify(trace,null,2);
+    }
+
+    async function diagnose() {
+      const issue = document.getElementById("issue").value;
+      if (!issue) return;
+      let response = await fetch("/troubleshoot/debug", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({issue})
+      });
+      let traceDisabled = false;
+      let data;
+      if (response.status === 404) {
+        traceDisabled = true;
+        response = await fetch("/troubleshoot", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({issue})
+        });
+      }
+      data = await response.json();
+      showResult(data.solution);
+      document.getElementById("disabled").textContent = traceDisabled
+        ? "Developer trace is disabled (set ENABLE_DEBUG_TRACE=1)"
+        : "";
+      renderTrace(traceDisabled ? [] : (data.trace || []));
+    }
+
+    makeExamples();
+    refreshHealth();
+    document.getElementById("diagnose").addEventListener("click",diagnose);
+  </script>
+</body>
+</html>

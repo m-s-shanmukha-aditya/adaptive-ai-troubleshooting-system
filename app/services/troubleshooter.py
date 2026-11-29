@@ -48,6 +48,7 @@ from app.services.rule_interpreter import (
     observations_by_id,
 )
 from app.services.blueprint_reindex import register_troubleshooter, reindex
+from app.services.trace import TraceCollector
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +142,19 @@ class Troubleshooter:
         self,
         issue: str,
         background_tasks: BackgroundTasks | None = None,
+        trace: TraceCollector | None = None,
     ) -> str:
         context = self.analyzer.analyze(issue)
+        if trace is not None:
+            trace.add(
+                "analyze",
+                "used",
+                observation_ids=list(context.observations)[:20],
+                clarification_asked=bool(context.follow_up_questions),
+            )
         if context.follow_up_questions:
+            if trace is not None:
+                trace.add("finish", "used", path="clarification")
             return "The available information is insufficient to identify one cause reliably. Please check:\n" + "\n".join(f"- {question}" for question in context.follow_up_questions) + "\nNo diagnosis or resolution has been verified."
         eligible_blueprints = load_blueprints(eligible_only=True)
         with self._retriever_lock:
@@ -159,12 +170,23 @@ class Troubleshooter:
         results = retriever.retrieve(issue, top_k=5)
 
         if not results:
-            return self._learn_on_retrieval_miss(issue, context, background_tasks)
+            if trace is not None:
+                trace.add("retrieve", "failed", score=0.0, threshold=self.MIN_RELEVANCE_SCORE, hit=False)
+            return self._learn_on_retrieval_miss(issue, context, background_tasks, trace)
 
         blueprint, score = results[0]
+        if trace is not None:
+            trace.add(
+                "retrieve",
+                "used" if score >= self.MIN_RELEVANCE_SCORE else "skipped",
+                blueprint_id=blueprint.blueprint_id,
+                score=round(float(score), 6),
+                threshold=self.MIN_RELEVANCE_SCORE,
+                hit=bool(score >= self.MIN_RELEVANCE_SCORE),
+            )
 
         if score < self.MIN_RELEVANCE_SCORE:
-            return self._learn_on_retrieval_miss(issue, context, background_tasks)
+            return self._learn_on_retrieval_miss(issue, context, background_tasks, trace)
 
         blueprint_version = self.repository.version(blueprint)
         related = [item for item, relevance in results[1:] if relevance >= self.MIN_RELEVANCE_SCORE]
@@ -190,21 +212,37 @@ class Troubleshooter:
         candidate = ""
         evaluations = []
         try:
+            generate_started = time.perf_counter()
             candidate = self.llm.generate_response(prompt)
+            if trace is not None:
+                trace.add("local_generate", "used", attempt=1, seconds=round(time.perf_counter() - generate_started, 3))
             logger.info("Local candidate generated chars=%s", len(candidate))
         except Exception:
+            if trace is not None:
+                trace.add("local_generate", "failed", attempt=1, seconds=0.0)
             logger.exception("Local candidate generation failed")
+        if trace is not None and not candidate:
+            trace.add("validate", "failed", issue_codes=["empty_candidate"], passed=False)
 
         for iteration in range(self.max_repairs + 1):
             if not candidate:
                 break
             evaluation = self.evaluator.evaluate_runtime(candidate, context.observations, knowledge)
             evaluations.append(evaluation)
+            if trace is not None:
+                trace.add(
+                    "validate",
+                    "used" if not evaluation.repair_reasons else "failed",
+                    issue_codes=list(evaluation.repair_reasons)[:20],
+                    passed=not evaluation.repair_reasons,
+                )
             logger.info("Runtime output validation iteration=%s repair_reasons=%s", iteration, evaluation.repair_reasons)
             if not evaluation.repair_reasons:
                 break
             if iteration == self.max_repairs:
                 break
+            if trace is not None:
+                trace.add("repair", "used", attempt=iteration + 1)
             parsed_candidate = self.evaluator.parse(candidate)
             allowed_action_ids = (
                 self._allowed_action_ids_for_diagnosis(knowledge, parsed_candidate.diagnosis.id)
@@ -222,6 +260,10 @@ class Troubleshooter:
                 logger.exception("Local repair failed")
                 candidate = ""
                 break
+        if trace is not None:
+            repair_attempted = any(event["stage"] == "repair" for event in trace.to_list())
+            if not repair_attempted:
+                trace.add("repair", "skipped", attempt=0)
 
         valid_local = bool(evaluations and not evaluations[-1].repair_reasons)
         if valid_local:
@@ -236,19 +278,49 @@ class Troubleshooter:
             except Exception as exc:
                 logger.exception("Cloud escalation failed")
                 failure_reasons = evaluations[-1].repair_reasons if evaluations else ["empty_candidate"]
+                if trace is not None:
+                    trace.add("cloud_fallback", "failed", attempted=True, outcome_code="cloud_error")
+                    trace.add("finish", "used", path="early_exit")
                 return ("No candidate passed runtime validation. "
                         f"Validation issues: {', '.join(failure_reasons)}. "
                         "No diagnosis was validated and no resolution was verified.")
             else:
                 cloud_evaluation = self.evaluator.evaluate_runtime(cloud_response, context.observations, knowledge)
+                if trace is not None:
+                    trace.add(
+                        "validate",
+                        "used" if not cloud_evaluation.repair_reasons else "failed",
+                        issue_codes=list(cloud_evaluation.repair_reasons)[:20],
+                        passed=not cloud_evaluation.repair_reasons,
+                    )
                 selected = self.selector.select_runtime(evaluations + [cloud_evaluation])
                 if selected is None:
                     failure_reasons = sorted({reason for result in evaluations + [cloud_evaluation] for reason in result.repair_reasons})
                     details = ", ".join(failure_reasons) if failure_reasons else "no valid candidate was produced"
+                    if trace is not None:
+                        trace.add("cloud_fallback", "failed", attempted=True, outcome_code="failed_validation")
+                        trace.add("finish", "used", path="early_exit")
                     return (f"No candidate passed runtime validation ({details}). "
                             "Please provide the requested diagnostic information and try again. "
                             "No diagnosis was validated and no resolution was verified.")
                 source = "Cloud" if selected is cloud_evaluation else "Local"
+                if trace is not None:
+                    trace.add(
+                        "cloud_fallback",
+                        "used",
+                        attempted=True,
+                        outcome_code="selected_cloud" if source == "Cloud" else "selected_local",
+                    )
+
+        if trace is not None:
+            if valid_local:
+                trace.add("cloud_fallback", "skipped", attempted=False, outcome_code="not_needed")
+            trace.add("learn", "skipped", reason_code="not_learning_miss", saved=False)
+            if blueprint.status.value == "provisional":
+                finish_path = "provisional_local" if valid_local else "cloud_fallback"
+            else:
+                finish_path = "local" if valid_local or source == "Local" else "cloud_fallback"
+            trace.add("finish", "used", path=finish_path)
 
         self.repository.save_evaluation(
             mode="runtime", issue=issue, blueprint_version=blueprint_version,
@@ -418,6 +490,7 @@ class Troubleshooter:
         issue: str,
         context: IssueContext,
         background_tasks: BackgroundTasks | None,
+        trace: TraceCollector | None = None,
     ) -> str:
         started = time.perf_counter()
         redact_started = time.perf_counter()
@@ -459,6 +532,17 @@ class Troubleshooter:
             if parsed_output_keys:
                 entry["output_keys"] = parsed_output_keys[:10]
             _write_learning_log(entry)
+            if trace is not None:
+                saved = reason_code in {"saved", "file_exists", "reindex_error"}
+                trace.add(
+                    "learn",
+                    "used",
+                    reason_code=reason_code,
+                    saved=saved,
+                    blueprint_id=blueprint_id,
+                    cloud_seconds=round(float(timings_ms["cloud"]) / 1000.0, 3),
+                )
+                trace.add("finish", "used", path="cloud_learning")
             return self._insufficient_knowledge_response(context)
 
         disabled_reason = next(
@@ -726,6 +810,16 @@ class Troubleshooter:
             _release_learning_hash(digest)
             return finish("background_schedule_error")
 
+        if trace is not None:
+            trace.add(
+                "learn",
+                "used",
+                reason_code="scheduled",
+                saved=True,
+                blueprint_id=blueprint_id,
+                cloud_seconds=round(float(timings_ms["cloud"]) / 1000.0, 3),
+            )
+            trace.add("finish", "used", path="cloud_learning")
         return (
             "[Cloud answer, unverified; no approved knowledge existed for this issue]"
             f"\n\n{checked.candidate_json}"
