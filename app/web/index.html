@@ -30,6 +30,7 @@
     .message.assistant { align-self:flex-start; background:#fff; }
     .message h3,.message h4 { margin:12px 0 6px; }
     .message p { margin:6px 0; }
+    .explanation-loading { color:var(--muted); font-size:13px; }
     .message button { margin:4px; }
     .composer { flex-shrink:0; margin-top:12px; }
     #working { flex-shrink:0; }
@@ -152,6 +153,27 @@
 
     function stripStepNumber(instruction) {
       return String(instruction).replace(/^\s*\d+[.)]\s+/, "");
+    }
+
+    function mergePlan(steps, plan) {
+      const stepByNumber = new Map();
+      steps.forEach(step => {
+        if (!stepByNumber.has(step.step_number)) stepByNumber.set(step.step_number,step);
+      });
+      const ordered = [];
+      const used = new Set();
+      (Array.isArray(plan) ? plan : []).forEach(item => {
+        if (!item || !stepByNumber.has(item.step) || used.has(item.step)) return;
+        used.add(item.step);
+        ordered.push(Object.assign({},stepByNumber.get(item.step),{note:String(item.note || "")}));
+      });
+      steps.forEach(step => {
+        if (!used.has(step.step_number)) {
+          used.add(step.step_number);
+          ordered.push(Object.assign({},step));
+        }
+      });
+      return ordered;
     }
 
     function badgeForPath(path) {
@@ -445,39 +467,76 @@
 
         const actions = parsed.recommended_actions || [];
         if (sections.includes("checks")) {
-          host.appendChild(el("h3","What to check, in order"));
-          if (actions.length) {
-            host.appendChild(el("h4","Priority checks"));
-            const actionList = el("ol");
-            actions.forEach(item => {
-              const actionId = String(item.action_id || "");
-              const meaning = message.blueprint && message.blueprint.actions[actionId];
-              const actionText = message.blueprintLookupFailed
-                ? actionId
-                : (meaning || item.description || actionId);
-              actionList.appendChild(el("li",String(actionText)));
-            });
-            host.appendChild(actionList);
-          }
-          if (message.blueprint && (message.blueprint.steps || []).length) {
-            host.appendChild(el("h4","Suggested checks (from blueprint: " + message.blueprint.title + ")"));
-            const steps = el("ol");
-            message.blueprint.steps.forEach(step => {
-              const item = el("li");
-              item.appendChild(el("p",stripStepNumber(step.instruction)));
-              item.appendChild(el("p","Expected: " + String(step.expected_result)));
-              if (step.failure_action) {
-                const failure = el("small","If not: " + String(step.failure_action));
-                item.appendChild(failure);
-              }
-              steps.appendChild(item);
-            });
-            host.appendChild(steps);
+          if (message.explanation && message.blueprint) {
+            host.appendChild(el("h3","Why I think this"));
+            host.appendChild(el("p",message.explanation.why));
+            host.appendChild(el("h3","What to check, in order"));
+            const ordered = mergePlan(message.blueprint.steps || [],message.explanation.plan);
+            const planned = ordered.filter(step => Object.prototype.hasOwnProperty.call(step,"note"));
+            const other = ordered.filter(step => !Object.prototype.hasOwnProperty.call(step,"note"));
+            const appendSteps = entries => {
+              const list = el("ol");
+              entries.forEach(step => {
+                const item = el("li");
+                item.appendChild(el("p",stripStepNumber(step.instruction)));
+                item.appendChild(el("p","Expected: " + String(step.expected_result)));
+                if (step.failure_action) item.appendChild(el("small","If not: " + String(step.failure_action)));
+                if (Object.prototype.hasOwnProperty.call(step,"note")) {
+                  const note = el("p");
+                  note.appendChild(el("em","Why this order: " + step.note));
+                  item.appendChild(note);
+                }
+                list.appendChild(item);
+              });
+              host.appendChild(list);
+            };
+            appendSteps(planned);
+            if (other.length) {
+              host.appendChild(el("h4","Other checks"));
+              appendSteps(other);
+            }
+            host.appendChild(el(
+              "p",
+              "Explanation written by the local model; checked for format and unsafe wording only. Correctness is not verified."
+            )).className = "note";
+          } else {
+            host.appendChild(el("h3","What to check, in order"));
+            if (actions.length) {
+              host.appendChild(el("h4","Priority checks"));
+              const actionList = el("ol");
+              actions.forEach(item => {
+                const actionId = String(item.action_id || "");
+                const meaning = message.blueprint && message.blueprint.actions[actionId];
+                const actionText = message.blueprintLookupFailed
+                  ? actionId
+                  : (meaning || item.description || actionId);
+                actionList.appendChild(el("li",String(actionText)));
+              });
+              host.appendChild(actionList);
+            }
+            if (message.blueprint && (message.blueprint.steps || []).length) {
+              host.appendChild(el("h4","Suggested checks (from blueprint: " + message.blueprint.title + ")"));
+              const steps = el("ol");
+              message.blueprint.steps.forEach(step => {
+                const item = el("li");
+                item.appendChild(el("p",stripStepNumber(step.instruction)));
+                item.appendChild(el("p","Expected: " + String(step.expected_result)));
+                if (step.failure_action) {
+                  const failure = el("small","If not: " + String(step.failure_action));
+                  item.appendChild(failure);
+                }
+                steps.appendChild(item);
+              });
+              host.appendChild(steps);
+            }
           }
         }
 
         const questions = parsed.follow_up_questions || [];
         if (sections.includes("questions")) appendQuestions(host,questions);
+      }
+      if (message.explanationLoading) {
+        host.appendChild(el("p","Writing an explanation with the local model...")).className = "explanation-loading";
       }
       host.appendChild(el("p","Correctness is not verified; nothing was executed.")).className = "note";
       return host;
@@ -557,6 +616,29 @@
       }
     }
 
+    async function requestExplanation(message, issue) {
+      message.explanationLoading = true;
+      renderThread();
+      try {
+        const response = await fetch("/troubleshoot/explain", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({
+            issue,
+            solution:message.solution,
+            blueprint_id:message.blueprintId
+          })
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data.available === true) message.explanation = data;
+      } catch (_) {
+        // Explanation is optional; the troubleshooting reply remains unchanged.
+      } finally {
+        message.explanationLoading = false;
+        renderThread();
+      }
+    }
+
     async function send() {
       const issueBox = document.getElementById("issue");
       const entered = issueBox.value;
@@ -571,6 +653,7 @@
       document.getElementById("send").disabled = true;
       document.getElementById("working").textContent = "working...";
       renderThread();
+      let pendingExplanation = null;
 
       try {
         let response = await fetch("/troubleshoot/debug", {
@@ -595,13 +678,20 @@
             !traceDisabled && retrieve && retrieve.hit === true && retrieve.blueprint_id
           );
           const blueprint = traceDisabled ? null : await fetchBlueprint(trace);
-          messages.push({
+          const assistantMessage = {
             role:"assistant",
             solution:String(data.solution || ""),
             trace,
             blueprint,
             blueprintLookupFailed:blueprintLookupExpected && !blueprint
-          });
+          };
+          messages.push(assistantMessage);
+          const finish = trace.find(event => event.stage === "finish");
+          if (blueprint && retrieve && retrieve.blueprint_id && finish &&
+              ["local","provisional_local","cloud_fallback"].includes(finish.path)) {
+            assistantMessage.blueprintId = retrieve.blueprint_id;
+            pendingExplanation = {message:assistantMessage,issue:requestIssue};
+          }
           const outcomeCard = document.getElementById("outcome");
           outcomeCard.dataset.blueprintTitle = blueprint ? String(blueprint.title || "") : "";
         }
@@ -617,6 +707,9 @@
         document.getElementById("send").disabled = false;
         document.getElementById("working").textContent = "";
         renderThread();
+        if (pendingExplanation) {
+          requestExplanation(pendingExplanation.message,pendingExplanation.issue);
+        }
       }
     }
 

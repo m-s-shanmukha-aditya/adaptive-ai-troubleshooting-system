@@ -229,6 +229,7 @@ def test_page_pure_functions_with_node():
             "buildIssue",
             "formatScore",
             "stripStepNumber",
+            "mergePlan",
             "badgeForPath",
             "buildSections",
             "endedStageBeforeFinish",
@@ -264,6 +265,27 @@ assert.strictEqual(followUp.state.qaPairs.length, 2);
 assert.strictEqual(stripStepNumber("1. Check the service."), "Check the service.");
 assert.strictEqual(stripStepNumber("12) Check the service."), "Check the service.");
 assert.strictEqual(stripStepNumber("No number."), "No number.");
+const steps = [
+  {step_number:1,instruction:"First"},
+  {step_number:2,instruction:"Second"},
+  {step_number:3,instruction:"Third"}
+];
+assert.deepStrictEqual(
+  mergePlan(steps,[{step:3,note:"Third first"},{step:99,note:"Extra"},{step:3,note:"Duplicate"}]),
+  [
+    {step_number:3,instruction:"Third",note:"Third first"},
+    {step_number:1,instruction:"First"},
+    {step_number:2,instruction:"Second"}
+  ]
+);
+assert.deepStrictEqual(
+  mergePlan(steps,[{step:2,note:"Second first"}]),
+  [
+    {step_number:2,instruction:"Second",note:"Second first"},
+    {step_number:1,instruction:"First"},
+    {step_number:3,instruction:"Third"}
+  ]
+);
 assert.strictEqual(badgeForPath("local"), "Local model, validated");
 assert.strictEqual(badgeForPath("provisional_local"), "Provisional blueprint, unreviewed");
 assert.strictEqual(badgeForPath("cloud_fallback"), "Cloud fallback, validated");

@@ -8,6 +8,7 @@ import re
 from pydantic import BaseModel, Field
 
 from app.services.blueprint_loader import load_blueprints
+from app.services.explain import explain_solution
 from app.services.troubleshooter import Troubleshooter
 from app.services.trace import TraceCollector
 
@@ -32,6 +33,12 @@ class TroubleshootRequest(BaseModel):
 class TroubleshootResponse(BaseModel):
     issue: str
     solution: str
+
+
+class ExplainRequest(BaseModel):
+    issue: str = Field(min_length=5)
+    solution: str
+    blueprint_id: str | None = None
 
 
 @app.get("/health")
@@ -135,3 +142,14 @@ def troubleshoot_blueprint(blueprint_id: str):
             if isinstance(definition, dict)
         },
     }
+
+
+@app.post("/troubleshoot/explain")
+def troubleshoot_explain(request: ExplainRequest):
+    if os.getenv("ENABLE_EXPLAIN") != "1" or os.getenv("ENABLE_DEBUG_TRACE") != "1":
+        raise HTTPException(status_code=404, detail="Explanation is disabled")
+    return explain_solution(
+        request.issue,
+        request.solution,
+        request.blueprint_id,
+    )

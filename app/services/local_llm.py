@@ -20,3 +20,18 @@ class LocalLLM:
         )
 
         return response["message"]["content"]
+
+    def generate_json(self, prompt: str, schema: dict) -> str:
+        response = ollama.chat(
+            model=self.model_name,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt,
+                }
+            ],
+            format=schema,
+            options={"temperature": 0},
+        )
+
+        return response["message"]["content"]
