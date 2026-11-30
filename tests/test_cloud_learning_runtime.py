@@ -166,6 +166,12 @@ def _request(service, issue):
         return client.post("/troubleshoot", json={"issue": issue})
 
 
+def _debug_request(service, issue):
+    main_module.troubleshooter = service
+    with TestClient(main_module.app) as client:
+        return client.post("/troubleshoot/debug", json={"issue": issue})
+
+
 def _mock_cloud(monkeypatch, output=None, error=None):
     captured = {"calls": 0}
 
@@ -200,6 +206,59 @@ def _set_learned_cloud(monkeypatch, issue=None):
         monkeypatch,
         json.dumps(learned),
     ), candidate
+
+
+def test_learning_disabled_retrieval_miss_trace_is_early_exit(monkeypatch, tmp_path):
+    service, _ = _setup(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_DEBUG_TRACE", "1")
+    monkeypatch.setenv("ENABLE_CLOUD_LEARNING", "0")
+    issue = "PRIVATE-TRACE-ONLY " + _report()
+
+    response = _debug_request(service, issue)
+
+    assert response.status_code == 200
+    trace = response.json()["trace"]
+    stages = {event["stage"]: event for event in trace}
+    assert stages["retrieve"]["status"] == "used"
+    assert stages["learn"]["status"] == "skipped"
+    assert stages["learn"]["reason_code"] == "cloud_learning_disabled"
+    assert stages["finish"]["path"] == "early_exit"
+    assert all("step_ms" in event for event in trace)
+    assert issue not in str(trace)
+    assert "PRIVATE-TRACE-ONLY" not in str(trace)
+
+
+def test_successful_learning_cloud_answer_trace_uses_cloud_learning(monkeypatch, tmp_path):
+    service, _ = _setup(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_DEBUG_TRACE", "1")
+    _set_learned_cloud(monkeypatch)
+
+    response = _debug_request(service, _report())
+
+    assert response.status_code == 200
+    trace = response.json()["trace"]
+    stages = {event["stage"]: event for event in trace}
+    assert stages["learn"]["status"] == "used"
+    assert stages["finish"]["path"] == "cloud_learning"
+    assert all("step_ms" in event for event in trace)
+    assert _report() not in str(trace)
+
+
+def test_learning_cloud_error_trace_is_failed_early_exit(monkeypatch, tmp_path):
+    service, _ = _setup(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_DEBUG_TRACE", "1")
+    _mock_cloud(monkeypatch, error=RuntimeError("mock cloud failure"))
+
+    response = _debug_request(service, _report())
+
+    assert response.status_code == 200
+    trace = response.json()["trace"]
+    stages = {event["stage"]: event for event in trace}
+    assert stages["learn"]["status"] == "failed"
+    assert stages["learn"]["reason_code"] == "cloud_error"
+    assert stages["finish"]["path"] == "early_exit"
+    assert all("step_ms" in event for event in trace)
+    assert _report() not in str(trace)
 
 
 def _encoded_learned(blueprint=None):

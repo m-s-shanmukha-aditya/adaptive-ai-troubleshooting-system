@@ -21,6 +21,7 @@ _FORBIDDEN_KEYS = (
 class TraceCollector:
     def __init__(self) -> None:
         self._started = time.perf_counter()
+        self._last_event_at = self._started
         self._events: list[dict] = []
 
     @staticmethod
@@ -44,16 +45,19 @@ class TraceCollector:
         return None
 
     def add(self, stage: str, status: str, **fields) -> None:
+        event_at = time.perf_counter()
         event = {
             "stage": stage,
             "status": status,
-            "elapsed_ms": round((time.perf_counter() - self._started) * 1000, 3),
+            "elapsed_ms": round((event_at - self._started) * 1000, 3),
+            "step_ms": round((event_at - self._last_event_at) * 1000, 3),
         }
+        self._last_event_at = event_at
         for key, value in fields.items():
             if not _SAFE_STRING.fullmatch(key):
                 continue
             lowered = key.lower()
-            if key not in {"report_chars", "best_score", "best_blueprint_id"} and any(
+            if key not in {"report_chars", "step_ms", "best_score", "best_blueprint_id"} and any(
                 forbidden in lowered for forbidden in _FORBIDDEN_KEYS
             ):
                 continue

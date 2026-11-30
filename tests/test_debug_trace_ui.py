@@ -42,6 +42,7 @@ def test_trace_collector_sanitises_fields():
     )
     event = trace.to_list()[0]
     assert "elapsed_ms" in event
+    assert "step_ms" in event
     assert "issue_codes" in event
     assert "report" not in event
     assert event["report_chars"] == 18
@@ -74,7 +75,7 @@ def test_debug_endpoint_is_off_and_ui_is_offline(monkeypatch):
         assert 'id="thread"' in source
         assert "What to check, in order" in source
         assert "Questions that would help" in source
-        assert "How this was produced" in source
+        assert "How this was produced" not in source
 
 
 def test_debug_endpoint_returns_response_and_trace(monkeypatch):
@@ -200,6 +201,7 @@ def test_retrieval_miss_trace_records_best_candidate_without_report_text(monkeyp
     assert troubleshooter.troubleshoot(text, trace=trace) == "more detail requested"
 
     retrieve = next(event for event in trace.to_list() if event["stage"] == "retrieve")
+    assert retrieve["status"] == "used"
     assert retrieve["hit"] is False
     assert retrieve["best_score"] == 0.42
     assert retrieve["best_blueprint_id"] == "mock-blueprint"
@@ -223,7 +225,15 @@ def test_page_pure_functions_with_node():
         page_source = page.read()
     functions = "\n".join(
         _extract_page_function(page_source, name)
-        for name in ("buildIssue", "describeOutcome")
+        for name in (
+            "buildIssue",
+            "formatScore",
+            "stripStepNumber",
+            "badgeForPath",
+            "buildSections",
+            "endedStageBeforeFinish",
+            "describeOutcome",
+        )
     )
     checks = r"""
 const assert = require("assert");
@@ -251,6 +261,26 @@ assert.strictEqual(
 assert.strictEqual(followUp.userText, "second answer");
 assert.strictEqual(followUp.state.qaPairs.length, 2);
 
+assert.strictEqual(stripStepNumber("1. Check the service."), "Check the service.");
+assert.strictEqual(stripStepNumber("12) Check the service."), "Check the service.");
+assert.strictEqual(stripStepNumber("No number."), "No number.");
+assert.strictEqual(badgeForPath("local"), "Local model, validated");
+assert.strictEqual(badgeForPath("provisional_local"), "Provisional blueprint, unreviewed");
+assert.strictEqual(badgeForPath("cloud_fallback"), "Cloud fallback, validated");
+assert.strictEqual(badgeForPath("cloud_learning"), "Cloud answer, unverified");
+assert.strictEqual(badgeForPath("early_exit"), "");
+assert.strictEqual(badgeForPath("clarification"), "");
+assert.deepStrictEqual(buildSections({}, {}), []);
+assert.deepStrictEqual(
+  buildSections({diagnosis:{id:"undetermined",status:"insufficient_evidence"},follow_up_questions:["What error?"]}, {}),
+  ["explanation","questions"]
+);
+assert.strictEqual(endedStageBeforeFinish([
+  {stage:"retrieve",status:"used"},
+  {stage:"learn",status:"skipped"},
+  {stage:"finish",status:"used"}
+]), "retrieve");
+
 function outcome(path, extra, titleLookup) {
   const trace = (extra || []).concat([{stage:"finish",path}]);
   return describeOutcome(trace, titleLookup || (() => ""));
@@ -262,7 +292,7 @@ let result = outcome("local", [
 ], id => id === "pg-blueprint" ? "PostgreSQL guide" : "");
 assert.strictEqual(result.tone, "good");
 assert(result.headline.includes('found "PostgreSQL guide"'));
-assert(result.headline.includes("score 0.91 against threshold 0.6"));
+assert(result.headline.includes("score 0.91 against threshold 0.60"));
 assert(result.headline.includes("validation passed (1 repair(s))"));
 
 result = outcome("provisional_local", [
@@ -276,7 +306,8 @@ result = outcome("cloud_fallback", [
   {stage:"validate",passed:false}
 ]);
 assert.strictEqual(result.tone, "good");
-assert(result.headline.includes("cloud model answered"));
+assert(result.headline.includes("escalation path passed validation"));
+assert(!result.headline.includes("cloud model answered"));
 assert(result.headline.includes("after 1 repair(s)"));
 
 result = outcome("cloud_learning", [
@@ -284,7 +315,7 @@ result = outcome("cloud_learning", [
   {stage:"learn",saved:true,reason_code:"scheduled"}
 ]);
 assert.strictEqual(result.tone, "info");
-assert(result.headline.includes("best score 0.3 against 0.6"));
+assert(result.headline.includes("best score 0.30 against 0.60"));
 assert(result.headline.includes("saved as provisional"));
 
 result = outcome("cloud_learning", [
@@ -299,9 +330,15 @@ result = outcome("early_exit", [
   {stage:"learn",saved:false,reason_code:"cloud_learning_disabled"}
 ]);
 assert.strictEqual(result.tone, "warn");
-assert(result.headline.includes("best: 0.3"));
-assert(result.headline.includes("cloud learning is disabled"));
-assert(result.headline.includes("Learning: cloud_learning_disabled."));
+assert(result.headline.includes("No blueprint in the vector index scored above 0.60 (best: 0.30)"));
+assert(result.headline.includes("Cloud learning was not active."));
+assert(!result.headline.includes("cloud model answered"));
+
+result = outcome("early_exit", [
+  {stage:"retrieve",best_score:0.3,threshold:0.6,hit:false},
+  {stage:"learn",saved:false,reason_code:"cloud_error"}
+]);
+assert(result.headline.includes("Learning stopped: cloud_error."));
 
 result = outcome("early_exit", [
   {stage:"retrieve",hit:true},

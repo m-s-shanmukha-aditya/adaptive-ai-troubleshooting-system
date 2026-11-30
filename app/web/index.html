@@ -5,16 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Adaptive Troubleshooter</title>
   <style>
-    :root { color-scheme: light; --bg:#f4f7fb; --panel:#fff; --ink:#172033; --muted:#63708a; --border:#dbe3ef; --blue:#3158a6; }
+    :root { color-scheme: light; --bg:#f4f7fb; --panel:#fff; --ink:#172033; --muted:#63708a; --border:#dbe3ef; --blue:#3158a6; --header-height:68px; }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--bg); color:var(--ink); font-family:Arial,sans-serif; }
-    header { display:flex; align-items:center; justify-content:space-between; padding:16px 24px; background:var(--panel); border-bottom:1px solid var(--border); }
+    header { display:flex; height:var(--header-height); align-items:center; justify-content:space-between; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); }
     h1,h2,h3 { margin-top:0; }
     .status { border-radius:999px; padding:6px 10px; font-size:13px; background:#e7edf7; color:#40506a; }
     .status.online { background:#dff4e7; color:#17643a; }
-    main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; padding:18px; }
-    section { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; min-width:0; }
-    textarea { width:100%; min-height:120px; resize:vertical; border:1px solid var(--border); border-radius:8px; padding:10px; font:14px/1.4 monospace; }
+    main { display:grid; height:calc(100vh - var(--header-height)); min-height:0; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; padding:18px; }
+    section { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; min-width:0; min-height:0; }
+    #user-panel { display:flex; flex-direction:column; overflow:hidden; }
+    #developer-panel { height:100%; overflow-y:auto; }
+    textarea { width:100%; height:90px; min-height:70px; max-height:30vh; resize:vertical; border:1px solid var(--border); border-radius:8px; padding:10px; font:14px/1.4 monospace; }
     .examples { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
     button { border:1px solid var(--border); background:#fff; color:var(--ink); border-radius:7px; padding:8px 10px; cursor:pointer; }
     button.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
@@ -22,14 +24,16 @@
     .badge { border-radius:999px; background:#edf2fb; color:#294b85; padding:5px 8px; font-size:12px; }
     .card { border:1px solid var(--border); border-radius:8px; padding:12px; margin-top:12px; }
     .note { margin-top:12px; color:#7a3e12; font-weight:bold; }
-    .chat-thread { display:flex; flex-direction:column; gap:12px; max-height:65vh; overflow-y:auto; padding:8px 2px; }
+    .chat-thread { display:flex; flex:1; flex-direction:column; gap:12px; min-height:0; overflow-y:auto; padding:8px 2px; }
     .message { max-width:95%; border:1px solid var(--border); border-radius:10px; padding:12px; overflow-wrap:anywhere; }
     .message.user { align-self:flex-end; background:#edf2fb; }
     .message.assistant { align-self:flex-start; background:#fff; }
     .message h3,.message h4 { margin:12px 0 6px; }
     .message p { margin:6px 0; }
     .message button { margin:4px; }
-    .composer { margin-top:12px; }
+    .composer { flex-shrink:0; margin-top:12px; }
+    #working { flex-shrink:0; }
+    #examples { flex-shrink:0; }
     .composer-actions { display:flex; align-items:center; gap:8px; margin-top:8px; }
     #working { min-height:20px; color:var(--muted); }
     pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
@@ -48,7 +52,10 @@
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th,td { text-align:left; border-bottom:1px solid var(--border); padding:7px; vertical-align:top; }
     details { margin-top:12px; }
-    @media (max-width:800px) { main { grid-template-columns:1fr; } }
+    @media (max-width:800px) {
+      main { height:auto; grid-template-columns:1fr; }
+      #user-panel,#developer-panel { height:calc(100vh - var(--header-height) - 36px); }
+    }
   </style>
 </head>
 <body>
@@ -57,27 +64,30 @@
     <span id="health" class="status">Checking</span>
   </header>
   <main>
-    <section>
+    <section id="user-panel">
       <h2>USER VIEW</h2>
       <div id="thread" class="chat-thread" aria-live="polite"></div>
       <div id="working" role="status" aria-live="polite"></div>
-      <div id="examples" class="examples"></div>
+      <details id="examples-details">
+        <summary>Examples</summary>
+        <div id="examples" class="examples"></div>
+      </details>
       <div class="composer">
-        <textarea id="issue" aria-label="Issue"></textarea>
+        <textarea id="issue" aria-label="Issue" placeholder="Describe a problem you're seeing: the error message and what you tried."></textarea>
         <div class="composer-actions">
           <button id="send" class="primary" type="button">Send</button>
           <button id="clear" type="button">Clear</button>
         </div>
       </div>
     </section>
-    <section>
+    <section id="developer-panel">
       <h2>DEVELOPER VIEW</h2>
       <div id="outcome" class="outcome-card" hidden></div>
       <div id="disabled"></div>
       <div id="pipeline" class="pipeline"></div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Stage</th><th>Status</th><th>Milliseconds</th><th>Details</th></tr></thead>
+          <thead><tr><th>Stage</th><th>Status</th><th>At (ms)</th><th>Took (ms)</th><th>Details</th></tr></thead>
           <tbody id="timeline"></tbody>
         </table>
       </div>
@@ -134,6 +144,55 @@
       };
     }
 
+    function formatScore(value) {
+      return typeof value === "number" && Number.isFinite(value)
+        ? value.toFixed(2)
+        : String(value);
+    }
+
+    function stripStepNumber(instruction) {
+      return String(instruction).replace(/^\s*\d+[.)]\s+/, "");
+    }
+
+    function badgeForPath(path) {
+      return {
+        local:"Local model, validated",
+        provisional_local:"Provisional blueprint, unreviewed",
+        cloud_fallback:"Cloud fallback, validated",
+        cloud_learning:"Cloud answer, unverified"
+      }[path] || "";
+    }
+
+    function buildSections(parsed, message) {
+      const diagnosis = parsed.diagnosis || {};
+      const unsupported = diagnosis.status === "insufficient_evidence" ||
+        diagnosis.id === "undetermined";
+      const sections = [];
+      if (unsupported) {
+        sections.push("explanation");
+      } else if (diagnosis.summary ||
+          (message.blueprint && message.blueprint.diagnoses &&
+            message.blueprint.diagnoses[String(diagnosis.id || "")])) {
+        sections.push("diagnosis");
+      }
+      if (!unsupported && (parsed.evidence || []).length) sections.push("evidence");
+      if (!unsupported && ((parsed.recommended_actions || []).length ||
+          (message.blueprint && (message.blueprint.steps || []).length))) {
+        sections.push("checks");
+      }
+      if ((parsed.follow_up_questions || []).length) sections.push("questions");
+      return sections;
+    }
+
+    function endedStageBeforeFinish(trace) {
+      const finishIndex = trace.findIndex(event => event.stage === "finish");
+      const events = finishIndex < 0 ? trace : trace.slice(0,finishIndex);
+      const lastRun = events.slice().reverse().find(event =>
+        event.status === "used" || event.status === "failed"
+      );
+      return lastRun ? lastRun.stage : null;
+    }
+
     function describeOutcome(trace, titleLookup) {
       const events = Array.isArray(trace) ? trace : [];
       const find = stage => events.find(event => event.stage === stage);
@@ -141,13 +200,13 @@
       const retrieve = find("retrieve") || {};
       const learning = find("learn") || {};
       const repairs = events.filter(event => event.stage === "repair" && event.status === "used").length;
-      const threshold = retrieve.threshold === undefined ? "unknown" : String(retrieve.threshold);
+      const threshold = retrieve.threshold === undefined ? "unknown" : formatScore(retrieve.threshold);
       const bestScore = retrieve.best_score === undefined
-        ? (retrieve.status === "failed" ? "unknown" : String(retrieve.score === undefined ? "unknown" : retrieve.score))
-        : String(retrieve.best_score);
+        ? (retrieve.status === "failed" ? "unknown" : formatScore(retrieve.score === undefined ? "unknown" : retrieve.score))
+        : formatScore(retrieve.best_score);
       const score = retrieve.score === undefined
-        ? (retrieve.best_score === undefined ? "unknown" : String(retrieve.best_score))
-        : String(retrieve.score);
+        ? (retrieve.best_score === undefined ? "unknown" : formatScore(retrieve.best_score))
+        : formatScore(retrieve.score);
       const blueprintId = retrieve.best_blueprint_id || retrieve.blueprint_id || "unknown";
       const lookedUpTitle = typeof titleLookup === "function" ? titleLookup(blueprintId) : "";
       const title = lookedUpTitle || blueprintId;
@@ -168,7 +227,7 @@
         return {
           tone:"good",
           headline:"The local model's answer failed validation after " + repairs +
-            " repair(s), so the cloud model answered and its answer passed validation."
+            " repair(s); the escalation path passed validation."
         };
       }
       if (path === "cloud_learning") {
@@ -190,19 +249,19 @@
       if (path === "early_exit") {
         const validations = events.filter(event => event.stage === "validate");
         const validationFailed = validations.some(event => event.passed === false || event.status === "failed");
-        if (retrieve.hit !== true && !validationFailed) {
-          const reason = learning.reason_code ? " Learning: " + learning.reason_code + "." : "";
-          const disabledReasons = [
+        if (retrieve.hit === false && !validationFailed) {
+          const disabledReasons = new Set([
             "cloud_learning_disabled",
             "provisional_blueprints_disabled",
             "rule_observations_disabled"
-          ];
-          const learningStatus = disabledReasons.includes(learning.reason_code) ? "disabled" : "enabled";
+          ]);
+          const learningDetail = disabledReasons.has(learning.reason_code)
+            ? " Cloud learning was not active."
+            : " Learning stopped: " + (learning.reason_code || "unknown") + ".";
           return {
             tone:"warn",
-            headline:"Stopped at retrieval. No blueprint in the vector index scored above " + threshold +
-              " (best: " + bestScore + "), and cloud learning is " + learningStatus +
-              ", so the request was answered with a request for more detail." + reason
+            headline:"Stopped at retrieval. No blueprint in the vector index scored above 0.60 (best: " +
+              bestScore + "), so the request was answered with a request for more detail." + learningDetail
           };
         }
         const issueCodes = Array.from(new Set(validations.flatMap(event => event.issue_codes || [])));
@@ -224,7 +283,8 @@
         const id = event.best_blueprint_id || event.blueprint_id;
         const score = event.best_score === undefined ? event.score : event.best_score;
         return "Searched the vector index: " + (id ? "best match " + id : "no candidate exposed") +
-          (score === undefined ? "" : ", score " + score);
+          (score === undefined ? "" : ", score " + formatScore(score)) +
+          (event.threshold === undefined ? "" : " against threshold " + formatScore(event.threshold));
       }
       if (event.stage === "local_generate") {
         return "Local model generated attempt " + (event.attempt === undefined ? "unknown" : event.attempt) +
@@ -304,58 +364,31 @@
       return null;
     }
 
-    function appendBadges(host, solution, trace) {
-      const badges = el("div"); badges.className = "badges";
-      if (solution.includes("[Local candidate selected")) badges.appendChild(el("span","Local model, validated")).className = "badge";
-      if (solution.includes("[Cloud candidate selected")) badges.appendChild(el("span","Cloud fallback, validated")).className = "badge";
-      if (solution.includes("[Cloud answer, unverified")) badges.appendChild(el("span","Cloud answer, unverified")).className = "badge";
-      if (solution.includes("[Provisional blueprint:")) badges.appendChild(el("span","Provisional blueprint, unreviewed")).className = "badge";
+    function appendBadges(host, trace) {
       const finish = trace.find(event => event.stage === "finish");
-      if (finish && finish.path) badges.appendChild(el("span","Path: " + finish.path)).className = "badge";
+      const label = finish ? badgeForPath(finish.path) : "";
+      if (!label) return;
+      const badges = el("div");
+      badges.className = "badges";
+      badges.appendChild(el("span",label)).className = "badge";
       host.appendChild(badges);
     }
 
-    function renderHowProduced(host, trace, blueprint) {
-      if (!trace.length) return;
-      const details = el("details");
-      details.appendChild(el("summary","How this was produced"));
-      const list = el("ul");
-      const analyze = trace.find(event => event.stage === "analyze");
-      if (analyze && Number.isInteger(analyze.report_chars)) {
-        list.appendChild(el("li","Received: your report (" + analyze.report_chars + " characters)"));
-      }
-      const retrieve = trace.find(event => event.stage === "retrieve");
-      if (retrieve) {
-        const matched = blueprint ? blueprint.title : (retrieve.blueprint_id || "no blueprint");
-        const score = retrieve.score === undefined ? "unknown" : retrieve.score;
-        const threshold = retrieve.threshold === undefined ? "unknown" : retrieve.threshold;
-        list.appendChild(el("li","Matched blueprint: " + matched + ", score " + score + " against threshold " + threshold));
-      }
-      if (analyze) {
-        list.appendChild(el("li","Observations found: " + ((analyze.observation_ids || []).join(", ") || "none")));
-      }
-      const validations = trace.filter(event => event.stage === "validate");
-      if (validations.length) {
-        const validation = validations[validations.length - 1];
-        const result = validation.passed === true ? "passed" : ((validation.issue_codes || []).join(", ") || "not passed");
-        list.appendChild(el("li","Validation: " + result));
-      }
-      const repairs = trace.filter(event => event.stage === "repair");
-      if (repairs.length) {
-        list.appendChild(el("li","Repairs: " + repairs.filter(event => event.status === "used").length));
-      }
-      const escalation = trace.find(event => event.stage === "cloud_fallback");
-      if (escalation) {
-        list.appendChild(el("li","Escalation: " + (escalation.outcome_code || escalation.status)));
-      }
-      const learning = trace.find(event => event.stage === "learn");
-      if (learning && learning.reason_code) {
-        list.appendChild(el("li","Learning: " + learning.reason_code));
-      }
-      const finish = trace.find(event => event.stage === "finish");
-      if (finish && finish.path) list.appendChild(el("li","Path: " + finish.path));
-      details.appendChild(list);
-      host.appendChild(details);
+    function appendQuestions(host, questions) {
+      if (!questions.length) return;
+      host.appendChild(el("h3","Questions that would help"));
+      questions.forEach(question => {
+        const button = el("button",String(question));
+        button.type = "button";
+        button.addEventListener("click",() => {
+          const issue = document.getElementById("issue");
+          issue.value = "Q: " + String(question) + "\nA: ";
+          followUpMode = true;
+          issue.focus();
+          issue.setSelectionRange(issue.value.length,issue.value.length);
+        });
+        host.appendChild(button);
+      });
     }
 
     function renderAssistant(message) {
@@ -367,20 +400,39 @@
       }
       const solution = message.solution;
       const trace = message.trace || [];
-      appendBadges(host, solution, trace);
+      appendBadges(host, trace);
       const parsed = parseResult(solution);
+      const finish = trace.find(event => event.stage === "finish");
+      if (finish && finish.path === "clarification") {
+        host.appendChild(el("p","I need a little more detail before I can suggest checks."));
+        const questions = parsed
+          ? (parsed.follow_up_questions || [])
+          : solution.split(/\r?\n/)
+            .filter(line => line.startsWith("- "))
+            .map(line => line.slice(2));
+        appendQuestions(host,questions);
+        return host;
+      }
       if (!parsed) {
         host.appendChild(el("pre",solution));
       } else {
         const diagnosis = parsed.diagnosis || {};
         const diagnosisId = String(diagnosis.id || "");
-        const diagnosisText = diagnosis.summary || (message.blueprint && message.blueprint.diagnoses[diagnosisId]) || "Diagnosis";
-        host.appendChild(el("h3","Likely cause"));
-        host.appendChild(el("p",String(diagnosisText)));
-        host.appendChild(el("p","Status: " + String(diagnosis.status || "unknown")));
+        const sections = buildSections(parsed,message);
+        const unsupported = sections.includes("explanation");
+        if (unsupported) {
+          host.appendChild(el("p","I don't have a blueprint for this problem yet, so I can't suggest specific checks."));
+        }
+        if (sections.includes("diagnosis")) {
+          const diagnosisText = diagnosis.summary ||
+            (message.blueprint && message.blueprint.diagnoses[diagnosisId]);
+          host.appendChild(el("h3","Likely cause"));
+          host.appendChild(el("p",String(diagnosisText)));
+          host.appendChild(el("p","Status: " + String(diagnosis.status || "unknown")));
+        }
 
         const evidence = parsed.evidence || [];
-        if (evidence.length) {
+        if (sections.includes("evidence")) {
           host.appendChild(el("h3","What I found in your report"));
           const evidenceList = el("ul");
           evidence.forEach(item => {
@@ -392,54 +444,41 @@
         }
 
         const actions = parsed.recommended_actions || [];
-        host.appendChild(el("h3","What to check, in order"));
-        if (actions.length) {
-          host.appendChild(el("h4","Priority checks"));
-          const actionList = el("ol");
-          actions.forEach(item => {
-            const actionId = String(item.action_id || "");
-            const meaning = message.blueprint && message.blueprint.actions[actionId];
-            const actionText = message.blueprintLookupFailed
-              ? actionId
-              : (meaning || item.description || actionId);
-            actionList.appendChild(el("li",String(actionText)));
-          });
-          host.appendChild(actionList);
-        }
-        if (message.blueprint) {
-          host.appendChild(el("h4","Suggested checks (from blueprint: " + message.blueprint.title + ")"));
-          const steps = el("ol");
-          message.blueprint.steps.forEach(step => {
-            const item = el("li");
-            item.appendChild(el("p",String(step.step_number) + ". " + String(step.instruction)));
-            item.appendChild(el("p","Expected: " + String(step.expected_result)));
-            if (step.failure_action) {
-              const failure = el("small","If not: " + String(step.failure_action));
-              item.appendChild(failure);
-            }
-            steps.appendChild(item);
-          });
-          host.appendChild(steps);
+        if (sections.includes("checks")) {
+          host.appendChild(el("h3","What to check, in order"));
+          if (actions.length) {
+            host.appendChild(el("h4","Priority checks"));
+            const actionList = el("ol");
+            actions.forEach(item => {
+              const actionId = String(item.action_id || "");
+              const meaning = message.blueprint && message.blueprint.actions[actionId];
+              const actionText = message.blueprintLookupFailed
+                ? actionId
+                : (meaning || item.description || actionId);
+              actionList.appendChild(el("li",String(actionText)));
+            });
+            host.appendChild(actionList);
+          }
+          if (message.blueprint && (message.blueprint.steps || []).length) {
+            host.appendChild(el("h4","Suggested checks (from blueprint: " + message.blueprint.title + ")"));
+            const steps = el("ol");
+            message.blueprint.steps.forEach(step => {
+              const item = el("li");
+              item.appendChild(el("p",stripStepNumber(step.instruction)));
+              item.appendChild(el("p","Expected: " + String(step.expected_result)));
+              if (step.failure_action) {
+                const failure = el("small","If not: " + String(step.failure_action));
+                item.appendChild(failure);
+              }
+              steps.appendChild(item);
+            });
+            host.appendChild(steps);
+          }
         }
 
         const questions = parsed.follow_up_questions || [];
-        if (questions.length) {
-          host.appendChild(el("h3","Questions that would help"));
-          questions.forEach(question => {
-            const button = el("button",String(question));
-            button.type = "button";
-            button.addEventListener("click",() => {
-              const issue = document.getElementById("issue");
-              issue.value = "Q: " + String(question) + "\nA: ";
-              followUpMode = true;
-              issue.focus();
-              issue.setSelectionRange(issue.value.length,issue.value.length);
-            });
-            host.appendChild(button);
-          });
-        }
+        if (sections.includes("questions")) appendQuestions(host,questions);
       }
-      renderHowProduced(host,trace,message.blueprint);
       host.appendChild(el("p","Correctness is not verified; nothing was executed.")).className = "note";
       return host;
     }
@@ -466,18 +505,8 @@
       const pipeline = document.getElementById("pipeline");
       pipeline.replaceChildren();
       const finishIndex = trace.findIndex(event => event.stage === "finish");
-      const eventsBeforeFinish = finishIndex < 0 ? trace : trace.slice(0,finishIndex);
       const finish = finishIndex < 0 ? null : trace[finishIndex];
-      let endedStage = eventsBeforeFinish.length
-        ? eventsBeforeFinish[eventsBeforeFinish.length - 1].stage
-        : null;
-      if (finish && finish.path === "clarification") endedStage = "analyze";
-      if (finish && finish.path === "early_exit") {
-        const failedValidation = trace.some(event =>
-          event.stage === "validate" && (event.passed === false || event.status === "failed")
-        );
-        endedStage = failedValidation ? "validate" : "retrieve";
-      }
+      const endedStage = endedStageBeforeFinish(trace);
       pipelineStages.forEach(([stage,label]) => {
         const ended = stage === endedStage;
         const chip = el("span",ended ? label + " — ended here" : label);
@@ -491,12 +520,9 @@
         const row = document.createElement("tr");
         row.appendChild(el("td",String(event.stage)));
         row.appendChild(el("td",String(event.status)));
-        row.appendChild(el("td",String(event.elapsed_ms)));
-        const details = Object.keys(event)
-          .filter(key => !["stage","status","elapsed_ms"].includes(key))
-          .map(key => key + "=" + (Array.isArray(event[key]) ? JSON.stringify(event[key]) : String(event[key])))
-          .join(" ");
-        row.appendChild(el("td",[describeTraceEvent(event),details].filter(Boolean).join(" | ")));
+        row.appendChild(el("td",String(Math.round(Number(event.elapsed_ms) || 0))));
+        row.appendChild(el("td",String(Math.round(Number(event.step_ms) || 0))));
+        row.appendChild(el("td",describeTraceEvent(event)));
         timeline.appendChild(row);
       });
       document.getElementById("raw").textContent = JSON.stringify(trace,null,2);

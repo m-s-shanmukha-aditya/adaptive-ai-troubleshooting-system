@@ -172,7 +172,14 @@ class Troubleshooter:
 
         if not results:
             if trace is not None:
-                trace.add("retrieve", "failed", score=0.0, threshold=self.MIN_RELEVANCE_SCORE, hit=False)
+                trace.add(
+                    "retrieve",
+                    "used",
+                    score=0.0,
+                    best_score=0.0,
+                    threshold=self.MIN_RELEVANCE_SCORE,
+                    hit=False,
+                )
             return self._learn_on_retrieval_miss(issue, context, background_tasks, trace)
 
         blueprint, score = results[0]
@@ -184,7 +191,7 @@ class Troubleshooter:
                 best_blueprint_id = None
             trace.add(
                 "retrieve",
-                "used" if score >= self.MIN_RELEVANCE_SCORE else "skipped",
+                "used",
                 blueprint_id=blueprint.blueprint_id,
                 score=round(float(score), 6),
                 best_score=round(float(score), 6),
@@ -544,13 +551,13 @@ class Troubleshooter:
                 saved = reason_code in {"saved", "file_exists", "reindex_error"}
                 trace.add(
                     "learn",
-                    "used",
+                    "failed" if attempts else "skipped",
                     reason_code=reason_code,
                     saved=saved,
                     blueprint_id=blueprint_id,
                     cloud_seconds=round(float(timings_ms["cloud"]) / 1000.0, 3),
                 )
-                trace.add("finish", "used", path="cloud_learning")
+                trace.add("finish", "used", path="early_exit")
             return self._insufficient_knowledge_response(context)
 
         disabled_reason = next(
