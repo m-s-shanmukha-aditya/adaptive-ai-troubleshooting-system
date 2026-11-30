@@ -177,11 +177,18 @@ class Troubleshooter:
 
         blueprint, score = results[0]
         if trace is not None:
+            best_blueprint_id = blueprint.blueprint_id
+            if not isinstance(best_blueprint_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{3,80}", best_blueprint_id
+            ):
+                best_blueprint_id = None
             trace.add(
                 "retrieve",
                 "used" if score >= self.MIN_RELEVANCE_SCORE else "skipped",
                 blueprint_id=blueprint.blueprint_id,
                 score=round(float(score), 6),
+                best_score=round(float(score), 6),
+                best_blueprint_id=best_blueprint_id,
                 threshold=self.MIN_RELEVANCE_SCORE,
                 hit=bool(score >= self.MIN_RELEVANCE_SCORE),
             )

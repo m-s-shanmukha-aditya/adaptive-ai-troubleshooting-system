@@ -1,6 +1,11 @@
 import os
 import json
+import shutil
+import subprocess
+import threading
+from pathlib import Path
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -29,6 +34,8 @@ def test_trace_collector_sanitises_fields():
         issue_codes=["unknown_diagnosis_id", "unsafe_api_key=value"],
         report="secret report text",
         report_chars=18,
+        best_score=object(),
+        best_blueprint_id="bad/id",
         email="person@example.com",
         unsafe={"key": "value"},
         safe_list=["ok", 3, True, object()],
@@ -38,6 +45,8 @@ def test_trace_collector_sanitises_fields():
     assert "issue_codes" in event
     assert "report" not in event
     assert event["report_chars"] == 18
+    assert "best_score" not in event
+    assert "best_blueprint_id" not in event
     assert "email" not in event
     assert "unsafe" not in event
     assert event["safe_list"] == ["ok", 3, True]
@@ -169,3 +178,147 @@ def test_analyze_trace_contains_report_length_without_report_text(monkeypatch):
     assert event["stage"] == "analyze"
     assert event["report_chars"] == len(text)
     assert text not in str(event)
+
+
+def test_retrieval_miss_trace_records_best_candidate_without_report_text(monkeypatch):
+    import app.services.troubleshooter as troubleshooter_module
+
+    text = "Private report text should not appear in the retrieval trace."
+    blueprint = SimpleNamespace(blueprint_id="mock-blueprint")
+    retriever = MagicMock()
+    retriever.retrieve.return_value = [(blueprint, 0.42)]
+    troubleshooter = object.__new__(Troubleshooter)
+    troubleshooter.analyzer = SimpleNamespace(
+        analyze=lambda issue: IssueContext(issue=issue)
+    )
+    troubleshooter._retriever_lock = threading.RLock()
+    troubleshooter.retriever = retriever
+    troubleshooter._learn_on_retrieval_miss = lambda *_args: "more detail requested"
+    monkeypatch.setattr(troubleshooter_module, "load_blueprints", lambda **_kwargs: [])
+    trace = TraceCollector()
+
+    assert troubleshooter.troubleshoot(text, trace=trace) == "more detail requested"
+
+    retrieve = next(event for event in trace.to_list() if event["stage"] == "retrieve")
+    assert retrieve["hit"] is False
+    assert retrieve["best_score"] == 0.42
+    assert retrieve["best_blueprint_id"] == "mock-blueprint"
+    assert text not in str(trace.to_list())
+
+
+def _extract_page_function(source, name):
+    start = source.index("    function " + name + "(")
+    next_function = source.find("\n    function ", start + 1)
+    return source[start:next_function]
+
+
+def test_page_pure_functions_with_node():
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("node is not on PATH")
+
+    source = Path(__file__).parent.parent / "app" / "web" / "index.html"
+    with open(source, encoding="utf-8") as page:
+        page_source = page.read()
+    functions = "\n".join(
+        _extract_page_function(page_source, name)
+        for name in ("buildIssue", "describeOutcome")
+    )
+    checks = r"""
+const assert = require("assert");
+
+const first = buildIssue({baseReport:"",qaPairs:[]}, "first report", false);
+assert.strictEqual(first.issue, "first report");
+assert.strictEqual(first.state.baseReport, "first report");
+const example = buildIssue(first.state, "new example", false);
+assert.strictEqual(example.issue, "new example");
+assert(!example.issue.includes("first report"));
+let followUp = buildIssue(
+  {baseReport:"base report",qaPairs:[]},
+  "Q: first question\nA: first answer",
+  true
+);
+followUp = buildIssue(
+  followUp.state,
+  "Q: second question\nA: second answer",
+  true
+);
+assert.strictEqual(
+  followUp.issue,
+  "base report\nQ: first question A: first answer\nQ: second question A: second answer"
+);
+assert.strictEqual(followUp.userText, "second answer");
+assert.strictEqual(followUp.state.qaPairs.length, 2);
+
+function outcome(path, extra, titleLookup) {
+  const trace = (extra || []).concat([{stage:"finish",path}]);
+  return describeOutcome(trace, titleLookup || (() => ""));
+}
+let result = outcome("local", [
+  {stage:"retrieve",score:0.91,threshold:0.6,best_blueprint_id:"pg-blueprint",hit:true},
+  {stage:"repair",status:"used"},
+  {stage:"validate",passed:true}
+], id => id === "pg-blueprint" ? "PostgreSQL guide" : "");
+assert.strictEqual(result.tone, "good");
+assert(result.headline.includes('found "PostgreSQL guide"'));
+assert(result.headline.includes("score 0.91 against threshold 0.6"));
+assert(result.headline.includes("validation passed (1 repair(s))"));
+
+result = outcome("provisional_local", [
+  {stage:"retrieve",score:0.8,threshold:0.6,best_blueprint_id:"prov-blueprint"}
+], () => "Provisional guide");
+assert.strictEqual(result.tone, "good");
+assert(result.headline.includes('unreviewed provisional blueprint "Provisional guide"'));
+
+result = outcome("cloud_fallback", [
+  {stage:"repair",status:"used"},
+  {stage:"validate",passed:false}
+]);
+assert.strictEqual(result.tone, "good");
+assert(result.headline.includes("cloud model answered"));
+assert(result.headline.includes("after 1 repair(s)"));
+
+result = outcome("cloud_learning", [
+  {stage:"retrieve",best_score:0.3,threshold:0.6,hit:false},
+  {stage:"learn",saved:true,reason_code:"scheduled"}
+]);
+assert.strictEqual(result.tone, "info");
+assert(result.headline.includes("best score 0.3 against 0.6"));
+assert(result.headline.includes("saved as provisional"));
+
+result = outcome("cloud_learning", [
+  {stage:"retrieve",best_score:0.3,threshold:0.6,hit:false},
+  {stage:"learn",saved:false,reason_code:"cloud_learning_disabled"}
+]);
+assert(result.headline.includes("was not saved"));
+assert(result.headline.includes("cloud_learning_disabled"));
+
+result = outcome("early_exit", [
+  {stage:"retrieve",best_score:0.3,threshold:0.6,hit:false},
+  {stage:"learn",saved:false,reason_code:"cloud_learning_disabled"}
+]);
+assert.strictEqual(result.tone, "warn");
+assert(result.headline.includes("best: 0.3"));
+assert(result.headline.includes("cloud learning is disabled"));
+assert(result.headline.includes("Learning: cloud_learning_disabled."));
+
+result = outcome("early_exit", [
+  {stage:"retrieve",hit:true},
+  {stage:"validate",passed:false,issue_codes:["bad_diagnosis","bad_action"]}
+]);
+assert(result.headline.includes("Stopped at validation"));
+assert(result.headline.includes("bad_diagnosis, bad_action"));
+
+result = outcome("clarification", [{stage:"analyze",clarification_asked:true}]);
+assert.strictEqual(result.tone, "warn");
+assert(result.headline.includes("Stopped at analysis"));
+"""
+    script = functions + "\n" + checks
+    completed = subprocess.run(
+        [node, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
