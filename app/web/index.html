@@ -22,6 +22,16 @@
     .badge { border-radius:999px; background:#edf2fb; color:#294b85; padding:5px 8px; font-size:12px; }
     .card { border:1px solid var(--border); border-radius:8px; padding:12px; margin-top:12px; }
     .note { margin-top:12px; color:#7a3e12; font-weight:bold; }
+    .chat-thread { display:flex; flex-direction:column; gap:12px; max-height:65vh; overflow-y:auto; padding:8px 2px; }
+    .message { max-width:95%; border:1px solid var(--border); border-radius:10px; padding:12px; overflow-wrap:anywhere; }
+    .message.user { align-self:flex-end; background:#edf2fb; }
+    .message.assistant { align-self:flex-start; background:#fff; }
+    .message h3,.message h4 { margin:12px 0 6px; }
+    .message p { margin:6px 0; }
+    .message button { margin:4px; }
+    .composer { margin-top:12px; }
+    .composer-actions { display:flex; align-items:center; gap:8px; margin-top:8px; }
+    #working { min-height:20px; color:var(--muted); }
     pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
     ul { margin:6px 0; padding-left:20px; }
     .pipeline { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:14px; }
@@ -44,10 +54,16 @@
   <main>
     <section>
       <h2>USER VIEW</h2>
-      <textarea id="issue" aria-label="Issue"></textarea>
+      <div id="thread" class="chat-thread" aria-live="polite"></div>
+      <div id="working" role="status" aria-live="polite"></div>
       <div id="examples" class="examples"></div>
-      <button id="diagnose" class="primary" type="button">Diagnose</button>
-      <div id="result" class="card"></div>
+      <div class="composer">
+        <textarea id="issue" aria-label="Issue"></textarea>
+        <div class="composer-actions">
+          <button id="send" class="primary" type="button">Send</button>
+          <button id="clear" type="button">Clear</button>
+        </div>
+      </div>
     </section>
     <section>
       <h2>DEVELOPER VIEW</h2>
@@ -79,6 +95,10 @@
       ["analyze","Analyze"],["retrieve","Retrieve"],["local_generate","Local generate"],
       ["validate","Validate"],["repair","Repair"],["cloud_fallback","Cloud fallback"],["learn","Learn"]
     ];
+    const messages = [];
+    const followUpPairs = [];
+    let firstReport = "";
+    let requestPending = false;
 
     function el(tag, text) {
       const node = document.createElement(tag);
@@ -113,52 +133,179 @@
     }
 
     function parseResult(solution) {
-      let parsed = null;
-      const match = solution.match(/\{[\s\S]*\}/);
-      if (match) {
-        try { parsed = JSON.parse(match[0]); } catch (_) { parsed = null; }
+      const start = solution.indexOf("{");
+      if (start < 0) return null;
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let index = start; index < solution.length; index += 1) {
+        const character = solution[index];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (character === "\\") escaped = true;
+          else if (character === "\"") inString = false;
+          continue;
+        }
+        if (character === "\"") inString = true;
+        else if (character === "{") depth += 1;
+        else if (character === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            try { return JSON.parse(solution.slice(start, index + 1)); } catch (_) { return null; }
+          }
+        }
       }
-      return parsed;
+      return null;
     }
 
-    function showResult(solution) {
-      const host = document.getElementById("result");
-      host.replaceChildren();
-
+    function appendBadges(host, solution, trace) {
       const badges = el("div"); badges.className = "badges";
       if (solution.includes("[Local candidate selected")) badges.appendChild(el("span","Local model, validated")).className = "badge";
       if (solution.includes("[Cloud candidate selected")) badges.appendChild(el("span","Cloud fallback, validated")).className = "badge";
       if (solution.includes("[Cloud answer, unverified")) badges.appendChild(el("span","Cloud answer, unverified")).className = "badge";
       if (solution.includes("[Provisional blueprint:")) badges.appendChild(el("span","Provisional blueprint, unreviewed")).className = "badge";
+      const finish = trace.find(event => event.stage === "finish");
+      if (finish && finish.path) badges.appendChild(el("span","Path: " + finish.path)).className = "badge";
       host.appendChild(badges);
+    }
 
+    function renderHowProduced(host, trace, blueprint) {
+      if (!trace.length) return;
+      const details = el("details");
+      details.appendChild(el("summary","How this was produced"));
+      const list = el("ul");
+      const analyze = trace.find(event => event.stage === "analyze");
+      if (analyze && Number.isInteger(analyze.report_chars)) {
+        list.appendChild(el("li","Received: your report (" + analyze.report_chars + " characters)"));
+      }
+      const retrieve = trace.find(event => event.stage === "retrieve");
+      if (retrieve) {
+        const matched = blueprint ? blueprint.title : (retrieve.blueprint_id || "no blueprint");
+        const score = retrieve.score === undefined ? "unknown" : retrieve.score;
+        const threshold = retrieve.threshold === undefined ? "unknown" : retrieve.threshold;
+        list.appendChild(el("li","Matched blueprint: " + matched + ", score " + score + " against threshold " + threshold));
+      }
+      if (analyze) {
+        list.appendChild(el("li","Observations found: " + ((analyze.observation_ids || []).join(", ") || "none")));
+      }
+      const validations = trace.filter(event => event.stage === "validate");
+      if (validations.length) {
+        const validation = validations[validations.length - 1];
+        const result = validation.passed === true ? "passed" : ((validation.issue_codes || []).join(", ") || "not passed");
+        list.appendChild(el("li","Validation: " + result));
+      }
+      const repairs = trace.filter(event => event.stage === "repair");
+      if (repairs.length) {
+        list.appendChild(el("li","Repairs: " + repairs.filter(event => event.status === "used").length));
+      }
+      const escalation = trace.find(event => event.stage === "cloud_fallback");
+      if (escalation) {
+        list.appendChild(el("li","Escalation: " + (escalation.outcome_code || escalation.status)));
+      }
+      const learning = trace.find(event => event.stage === "learn");
+      if (learning && learning.reason_code) {
+        list.appendChild(el("li","Learning: " + learning.reason_code));
+      }
+      const finish = trace.find(event => event.stage === "finish");
+      if (finish && finish.path) list.appendChild(el("li","Path: " + finish.path));
+      details.appendChild(list);
+      host.appendChild(details);
+    }
+
+    function renderAssistant(message) {
+      const host = el("div");
+      host.className = "message assistant";
+      if (message.error) {
+        host.textContent = message.error;
+        return host;
+      }
+      const solution = message.solution;
+      const trace = message.trace || [];
+      appendBadges(host, solution, trace);
       const parsed = parseResult(solution);
       if (!parsed) {
         host.appendChild(el("pre",solution));
       } else {
         const diagnosis = parsed.diagnosis || {};
-        host.appendChild(el("h3", String(diagnosis.summary || "Diagnosis")));
+        const diagnosisId = String(diagnosis.id || "");
+        const diagnosisText = diagnosis.summary || (message.blueprint && message.blueprint.diagnoses[diagnosisId]) || "Diagnosis";
+        host.appendChild(el("h3","Likely cause"));
+        host.appendChild(el("p",String(diagnosisText)));
         host.appendChild(el("p","Status: " + String(diagnosis.status || "unknown")));
 
         const evidence = parsed.evidence || [];
-        host.appendChild(el("h3","Evidence"));
-        const evidenceList = el("ul");
-        evidence.forEach(item => evidenceList.appendChild(el("li",String(item.observation_id || ""))));
-        host.appendChild(evidenceList);
+        if (evidence.length) {
+          host.appendChild(el("h3","What I found in your report"));
+          const evidenceList = el("ul");
+          evidence.forEach(item => {
+            const evidenceId = String(item.observation_id || "");
+            const interpretation = String(item.interpretation || "");
+            evidenceList.appendChild(el("li",evidenceId + (interpretation ? ": " + interpretation : "")));
+          });
+          host.appendChild(evidenceList);
+        }
 
         const actions = parsed.recommended_actions || [];
-        host.appendChild(el("h3","Recommended action IDs"));
-        const actionList = el("ul");
-        actions.forEach(item => actionList.appendChild(el("li",String(item.action_id || ""))));
-        host.appendChild(actionList);
+        host.appendChild(el("h3","What to check, in order"));
+        if (actions.length) {
+          host.appendChild(el("h4","Priority checks"));
+          const actionList = el("ol");
+          actions.forEach(item => {
+            const actionId = String(item.action_id || "");
+            const meaning = message.blueprint && message.blueprint.actions[actionId];
+            const actionText = message.blueprintLookupFailed
+              ? actionId
+              : (meaning || item.description || actionId);
+            actionList.appendChild(el("li",String(actionText)));
+          });
+          host.appendChild(actionList);
+        }
+        if (message.blueprint) {
+          host.appendChild(el("h4","Suggested checks (from blueprint: " + message.blueprint.title + ")"));
+          const steps = el("ol");
+          message.blueprint.steps.forEach(step => {
+            const item = el("li");
+            item.appendChild(el("p",String(step.step_number) + ". " + String(step.instruction)));
+            item.appendChild(el("p","Expected: " + String(step.expected_result)));
+            if (step.failure_action) {
+              const failure = el("small","If not: " + String(step.failure_action));
+              item.appendChild(failure);
+            }
+            steps.appendChild(item);
+          });
+          host.appendChild(steps);
+        }
 
         const questions = parsed.follow_up_questions || [];
-        host.appendChild(el("h3","Follow-up questions"));
-        const questionList = el("ul");
-        questions.forEach(question => questionList.appendChild(el("li",String(question))));
-        host.appendChild(questionList);
+        if (questions.length) {
+          host.appendChild(el("h3","Questions that would help"));
+          questions.forEach(question => {
+            const button = el("button",String(question));
+            button.type = "button";
+            button.addEventListener("click",() => {
+              const issue = document.getElementById("issue");
+              issue.value = "Q: " + String(question) + "\nA: ";
+              issue.focus();
+              issue.setSelectionRange(issue.value.length,issue.value.length);
+            });
+            host.appendChild(button);
+          });
+        }
       }
-      host.appendChild(el("p","Correctness is not verified; nothing was executed."));
+      renderHowProduced(host,trace,message.blueprint);
+      host.appendChild(el("p","Correctness is not verified; nothing was executed.")).className = "note";
+      return host;
+    }
+
+    function renderThread() {
+      const thread = document.getElementById("thread");
+      thread.replaceChildren();
+      messages.forEach(message => {
+        const bubble = message.role === "user" ? el("div",message.text) : renderAssistant(message);
+        bubble.classList.add("message",message.role);
+        thread.appendChild(bubble);
+      });
+      thread.scrollTop = thread.scrollHeight;
     }
 
     function stageStatus(trace, stage) {
@@ -194,33 +341,95 @@
       document.getElementById("raw").textContent = JSON.stringify(trace,null,2);
     }
 
-    async function diagnose() {
-      const issue = document.getElementById("issue").value;
-      if (!issue) return;
-      let response = await fetch("/troubleshoot/debug", {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({issue})
-      });
-      let traceDisabled = false;
-      let data;
-      if (response.status === 404) {
-        traceDisabled = true;
-        response = await fetch("/troubleshoot", {
-          method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({issue})
-        });
+    async function fetchBlueprint(trace) {
+      const retrieve = trace.find(event => event.stage === "retrieve");
+      if (!retrieve || retrieve.hit !== true || !retrieve.blueprint_id) return null;
+      try {
+        const response = await fetch("/troubleshoot/blueprint/" + encodeURIComponent(retrieve.blueprint_id));
+        if (!response.ok) return null;
+        return await response.json();
+      } catch (_) {
+        return null;
       }
-      data = await response.json();
-      showResult(data.solution);
-      document.getElementById("disabled").textContent = traceDisabled
-        ? "Developer trace is disabled (set ENABLE_DEBUG_TRACE=1)"
-        : "";
-      renderTrace(traceDisabled ? [] : (data.trace || []));
+    }
+
+    async function send() {
+      const issueBox = document.getElementById("issue");
+      const entered = issueBox.value;
+      if (!entered.trim() || requestPending) return;
+      let requestIssue;
+      if (!firstReport) {
+        firstReport = entered;
+        requestIssue = firstReport;
+      } else {
+        if (entered.indexOf("Q: ") === 0) followUpPairs.push(entered);
+        else followUpPairs.push(entered);
+        requestIssue = [firstReport].concat(followUpPairs).join("\n");
+      }
+      messages.push({role:"user",text:entered});
+      issueBox.value = "";
+      requestPending = true;
+      document.getElementById("send").disabled = true;
+      document.getElementById("working").textContent = "working...";
+      renderThread();
+
+      try {
+        let response = await fetch("/troubleshoot/debug", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({issue:requestIssue})
+        });
+        let traceDisabled = false;
+        if (response.status === 404) {
+          traceDisabled = true;
+          response = await fetch("/troubleshoot", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({issue:requestIssue})
+          });
+        }
+        if (!response.ok) {
+          messages.push({role:"assistant",error:"The request failed: " + response.status});
+        } else {
+          const data = await response.json();
+          const trace = traceDisabled ? [] : (data.trace || []);
+          const retrieve = trace.find(event => event.stage === "retrieve");
+          const blueprintLookupExpected = Boolean(
+            !traceDisabled && retrieve && retrieve.hit === true && retrieve.blueprint_id
+          );
+          const blueprint = traceDisabled ? null : await fetchBlueprint(trace);
+          messages.push({
+            role:"assistant",
+            solution:String(data.solution || ""),
+            trace,
+            blueprint,
+            blueprintLookupFailed:blueprintLookupExpected && !blueprint
+          });
+        }
+        document.getElementById("disabled").textContent = traceDisabled
+          ? "Developer trace is disabled (set ENABLE_DEBUG_TRACE=1)"
+          : "";
+        renderTrace(traceDisabled ? [] : (messages[messages.length - 1].trace || []));
+      } catch (_) {
+        messages.push({role:"assistant",error:"The request failed: network error"});
+      } finally {
+        requestPending = false;
+        document.getElementById("send").disabled = false;
+        document.getElementById("working").textContent = "";
+        renderThread();
+      }
     }
 
     makeExamples();
     refreshHealth();
-    document.getElementById("diagnose").addEventListener("click",diagnose);
+    document.getElementById("send").addEventListener("click",send);
+    document.getElementById("clear").addEventListener("click",() => {
+      messages.length = 0;
+      followUpPairs.length = 0;
+      firstReport = "";
+      document.getElementById("issue").value = "";
+      document.getElementById("disabled").textContent = "";
+      renderTrace([]);
+      renderThread();
+    });
   </script>
 </body>
 </html>

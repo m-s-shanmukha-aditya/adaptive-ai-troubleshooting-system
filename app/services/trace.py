@@ -53,7 +53,7 @@ class TraceCollector:
             if not _SAFE_STRING.fullmatch(key):
                 continue
             lowered = key.lower()
-            if any(forbidden in lowered for forbidden in _FORBIDDEN_KEYS):
+            if key != "report_chars" and any(forbidden in lowered for forbidden in _FORBIDDEN_KEYS):
                 continue
             sanitized = self._sanitize(value)
             if sanitized is not None:

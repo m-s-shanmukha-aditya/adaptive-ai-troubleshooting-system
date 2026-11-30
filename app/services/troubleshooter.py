@@ -151,6 +151,7 @@ class Troubleshooter:
                 "used",
                 observation_ids=list(context.observations)[:20],
                 clarification_asked=bool(context.follow_up_questions),
+                report_chars=len(issue),
             )
         if context.follow_up_questions:
             if trace is not None:
