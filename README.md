@@ -11,6 +11,8 @@ Blueprint approval is an explicit lifecycle step: review the diagnosis, supporti
 
 The `/troubleshoot` endpoint sends the issue through deterministic issue analysis, retrieves relevant blueprints, and prompts Ollama to generate a structured candidate. The runtime validates the candidate, retries local generation up to two times to repair validation defects, and may then use OpenRouter; successful candidates are returned and appended to the runtime experience JSONL file.
 
+`/ui` serves a self-contained chat interface with suggested blueprint checks and an optional developer trace. Set `ENABLE_DEBUG_TRACE=1` to enable `/troubleshoot/debug` and the eligible-blueprint detail endpoint used by the UI; both are unavailable when the flag is off.
+
 # Requirements
 
 - Python 3.12.8 (the version in the inspected virtual environment).
